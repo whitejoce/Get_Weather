@@ -47,8 +47,6 @@ def fake_api(skill, monkeypatch, fx):
             return fx("api_air_jiaxing.json")
         if "alerts" in path:
             return fx("api_alerts_jiaxing.json")
-        if "nowcast_cn" in path:
-            return fx("api_nowcast_jiaxing.json")
         raise AssertionError(f"意外路径: {path}")
 
     monkeypatch.setattr(skill, "_api_get", fake_api_get)
@@ -121,47 +119,18 @@ def test_get_weather_data_api_clean(fake_api, fx):
         assert "嘉兴" in "".join(clean["预警"][0]["区域"])
         assert "生效" in clean["预警"][0]["摘要"]
         assert clean["预警"][0]["链接"].startswith("http")
-    # 短临降水(嘉兴样本: 无雨, 官方描述透传, 序列不输出)
-    assert clean["短临降水"] == {
-        "两小时内有雨": False,
-        "摘要": "未来2小时无降水",
-        "降水类型": "",
-        "官方描述": "未来2小时无降水",
-    }
+    assert "短临降水" not in clean
 
 
 def test_get_weather_data_api_raw(fake_api):
     data = fake_api.get_weather_data_api("嘉兴", "k")
     raw = data["raw"]
-    for key in ("location", "currentconditions", "daily_forecast", "hourly_forecast", "airquality", "alerts", "minutecast"):
+    for key in ("location", "currentconditions", "daily_forecast", "hourly_forecast", "airquality", "alerts"):
         assert key in raw
+    assert "minutecast" not in raw
     # 两级均可 JSON 序列化
     for part in ("clean", "raw"):
         assert json.loads(json.dumps(data[part], ensure_ascii=False))
-
-
-def test_nowcast_failure_is_silent(skill, monkeypatch):
-    """短临失败(非中国区域/接口异常)返回 None, 由调用方静默跳过(字段不出现)。"""
-    def boom(path, key, **params):
-        raise skill.httpx.ConnectError("offline")
-
-    monkeypatch.setattr(skill, "_api_get", boom)
-    assert skill.fetch_minute_cast(30.75, 120.75, "k") is None
-    assert skill.fetch_city_minute_cast("嘉兴", "k") is None
-
-
-def test_nowcast_failure_omits_field_in_clean(fake_api, monkeypatch):
-    """短临不可用时 clean 中不出现"短临降水"字段, 与"两小时内有雨=false"区分。"""
-    inner = fake_api._api_get
-
-    def wrapped(path, key, **params):
-        if "nowcast_cn" in path:
-            raise fake_api.httpx.ConnectError("offline")
-        return inner(path, key, **params)
-
-    monkeypatch.setattr(fake_api, "_api_get", wrapped)
-    clean = fake_api.get_weather_data_api("嘉兴", "k")["clean"]
-    assert "短临降水" not in clean
 
 
 def test_api_failure_returns_none(skill, monkeypatch):

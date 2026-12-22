@@ -109,7 +109,7 @@ def load_api_key():
 
 
 def fetch_api_samples():
-    """抓取官方 API 的嘉兴样本(7 个请求, 占用每日配额)。"""
+    """抓取官方 API 的嘉兴样本(6 个请求, 占用每日配额)。"""
     api_key = load_api_key()
     if not api_key:
         print("[#] 未找到 API_KEY, 跳过官方 API 样本")
@@ -139,12 +139,6 @@ def fetch_api_samples():
         call("api_alerts_jiaxing.json", f"/alerts/v1/{loc}.json")
     except Exception as exc:
         print(f"[!] 预警样本抓取失败(无预警时也可能非 200): {exc}")
-    try:
-        geo = loc_item.get("GeoPosition") or {}
-        call("api_nowcast_jiaxing.json", "/nowcast_cn/v3/basic.json",
-             q=f"{geo['Latitude']},{geo['Longitude']}")
-    except Exception as exc:
-        print(f"[!] 短临样本抓取失败(非中国区域/配额限制时): {exc}")
     return 0
 
 

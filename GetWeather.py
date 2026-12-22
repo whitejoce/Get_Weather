@@ -146,66 +146,9 @@ class WeatherReport:
     air_quality: AirQuality
     umbrella: str
     alarms: List[str]
-    minute_cast: Optional[dict] = None  # 短临降水摘要(官方API); None=未启用/失败
 
     def as_text(self, color_mode: str = "none") -> str:
         return render_report_text(self, color_mode)
-
-
-def _umbrella_text(report: WeatherReport) -> str:
-    """雨具建议文案: 短临可用时以"未来2小时是否降水"为准, 否则用 dataZS 静态指数。
-
-    三态: 本地有雨(钟点化提示) / 附近有雨(距离提示, 官方建议带伞) / 无雨。
-    """
-    mc = report.minute_cast
-    if mc is None:
-        return report.umbrella
-    if not mc.get("两小时内有雨"):
-        nearby = mc.get("附近降雨")
-        if nearby:
-            return f"附近{nearby.get('距离km')}km有降雨，出门建议带伞"
-        return "未来两小时无降水"
-    if mc.get("开始") == "当前":
-        if "雪" in str(mc.get("降水类型", "")):
-            return "正在下雪，建议带伞"
-        return "正在下雨，建议带伞"
-    clock = mc.get("开始钟点")
-    return f"{clock} 前后有雨，建议带伞" if clock else f"{mc.get('开始', '')}有雨，建议带伞"
-
-
-def _minute_cast_lines(mc: dict, color_mode: str) -> List[str]:
-    """短临降水区块(仅有雨时展开): 官方原句优先 + 强度条。
-
-    话术与雨具行分工: 雨具行给结论, 这里只给时序细节; 官方描述自带
-    "下小雨/下下停停"等强度与间歇语义, 不再追加雨势措辞。
-    """
-    seq = mc.get("强度序列") or []
-    interval = mc.get("步长分钟") or 5
-    window = len(seq) * interval
-    window_label = "未来2小时" if window == 120 else f"未来{window}分钟"
-    official = str(mc.get("官方描述") or "")
-    if official:
-        detail = official
-    else:
-        verb = "降雪" if "雪" in str(mc.get("降水类型", "")) else "降雨"
-        peak_text = nowcast_peak_text(mc.get("峰值强度"))
-        tail = f"，雨势{peak_text}" if peak_text else ""
-        if mc.get("窗口末端仍有降雨"):
-            detail = (f"{window}分钟内持续{verb}，暂无停歇迹象" if mc.get("开始") == "当前"
-                      else f"约 {mc.get('开始钟点', '')} 开始{verb}，之后持续有雨")
-        elif mc.get("开始") == "当前":
-            detail = f"持续到约 {mc.get('渐止钟点', '')} 前后渐止"
-        else:
-            detail = f"约 {mc.get('开始钟点', '')} 开始{verb}，持续约{mc.get('持续分钟', '')}分钟"
-        detail += tail
-    lines = [f" - ⏱️ 短临降水({window_label})：{detail}"]
-    bar = minute_cast_sparkline(seq)
-    if bar:
-        end_label = f"+{window // 60}h" if window % 60 == 0 else f"+{window}min"
-        pad = max(len(bar) - 4 - len(end_label), 1)  # "现在"占 4 列
-        lines.append("   " + style_text(bar, "cold", color_mode))
-        lines.append("   现在" + " " * pad + end_label)
-    return lines
 
 
 def render_report_text(report: WeatherReport, color_mode: str = "none") -> str:
@@ -235,14 +178,10 @@ def render_report_text(report: WeatherReport, color_mode: str = "none") -> str:
         "",
         " 生活建议：",
         f" - 📝 天气概况：{report.summary}",
-        f" - ☂️ 雨具携带：{_umbrella_text(report)}",
-    ]
-    if report.minute_cast and report.minute_cast.get("两小时内有雨"):
-        lines.extend(_minute_cast_lines(report.minute_cast, color_mode))
-    lines.extend([
+        f" - ☂️ 雨具携带：{report.umbrella}",
         "",
         f" 更新时间：{report.snapshot.date} {report.snapshot.update_time}",
-    ])
+    ]
     if report.alarms:
         lines.extend(report.alarms)
     return "\n".join(lines)
@@ -664,11 +603,9 @@ def build_clean_data(index_html, data_sk, data_zs, alarm_dz, fc_days, yesterday_
 
 # ---------------- 官方 API 数据源(可选, 优先于网页抓取) ----------------
 # 提供 key 时走华风爱科开放平台(中国气象局华风×AccuWeather, openapi.weathercn.com):
-# 官方 JSON、Headline 原生摘要(含"比昨天")、日出日落/月相、逐小时预报、MEP 空气质量、
-# 分钟级短临降水(中国区域, 未来2小时)。
+# 官方 JSON、Headline 原生摘要(含"比昨天")、日出日落/月相、逐小时预报、MEP 空气质量。
 # key 读取优先级: 环境变量 WEATHERCN_API_KEY / API_KEY -> 脚本目录/上级/当前目录的 .env
-# 标准测试 Key 每日 500 次(5 QPS); JSON 模式每次查询消耗 7 次(定位+实况+5日+逐时+空气+预警+短临)。
-# 文本模式叠加短临时另需 translate 拿坐标(+2 次); 短临失败/非中国区域时静默跳过。
+# 标准测试 Key 每日 500 次(5 QPS); JSON 模式每次查询消耗 6 次(定位+实况+5日+逐时+空气+预警)。
 
 OPENAPI_BASE = "https://openapi.weathercn.com"
 
@@ -716,159 +653,6 @@ def api_location_key(city_name, api_key):
     return chosen.get("Key"), chosen
 
 
-# ---------------- 分钟级短临降水(标准能力, 仅中国区域) ----------------
-# nowcast_cn/v3/basic: q=纬度,经度。关键字段(2026-10 实测):
-#   Description/ShortPhrase: 官方原句, 三态都有现成措辞(无雨"未来2小时无降水"/
-#     附近有雨"附近有降水，出门建议带伞"/本地将下雨"20分钟后开始下小雨，下下停停"),
-#     优先透传给 摘要/官方描述, 本地合成为回退;
-#   Intensity: 浮点强度序列(小雨样本峰值 0.236, 疑为 mm/h), <0.1 不计入"有雨";
-#   Interval: 步长分钟(实测 6, 文档写 5), 常见 20 格 x 6 = 120 分钟;
-#   IfPre 含"附近有雨"语义(IsLocalPre=false 时本地点可能无雨);
-#   NearestPre: 最近回波距离 km, 999 为哨兵; Datetime: 数据生成时刻(钟点换算锚点)。
-# JSON 模式复用定位坐标(仅 +1 次调用); 文本模式需先 translate(+2 次)。
-
-SPARK_BLOCKS = "▁▂▃▄▅▆▇"
-NOWCAST_RAIN_EPSILON = 0.1
-
-
-def fetch_minute_cast(lat, lon, api_key):
-    """短临降水原始响应(Data 节点)。失败/非中国区域/无数据返回 None。"""
-    try:
-        data = _api_get("/nowcast_cn/v3/basic.json", api_key, q=f"{lat},{lon}")
-    except Exception:
-        return None
-    if not isinstance(data, dict) or str(data.get("Status", "0")) != "0":
-        return None
-    payload = data.get("Data")
-    if not isinstance(payload, dict) or not isinstance(payload.get("Intensity"), list):
-        return None
-    return payload
-
-
-def nowcast_peak_text(peak):
-    """短临强度峰值 -> 措辞(分档依据实测小雨样本 0.236 推定, 粗分档供参考)。"""
-    if peak is None:
-        return ""
-    if peak < 0.5:
-        return "较弱"
-    if peak < 2:
-        return "中等"
-    if peak < 8:
-        return "较强"
-    return "很强"
-
-
-def synthesize_nowcast(payload, now=None):
-    """短临原始 Data -> 摘要结构。
-
-    摘要优先透传官方 Description(含"附近有降水，出门建议带伞"等三态措辞);
-    官方缺失时回退本地合成(基于强度序列首末有效格)。
-    now 可注入基准时刻(离线测试用); 默认取数据自带的 Datetime, 再退当前时间。
-    序列末端仍有降水时无法断言"渐止"(数据窗口外未知), 以 窗口末端仍有降雨=True
-    标记并调整措辞 —— 海淀实测出现过序列全有雨, 此时说"N分钟后渐止"是错误断言。
-    """
-    try:
-        interval = int(payload.get("Interval") or 5)
-    except (TypeError, ValueError):
-        interval = 5
-    if interval <= 0:
-        interval = 5
-    intensity = [v for v in (payload.get("Intensity") or []) if isinstance(v, (int, float))]
-    rainy = [i for i, v in enumerate(intensity) if v > NOWCAST_RAIN_EPSILON]
-    pre_type = str(payload.get("PreType") or "")
-    official_desc = str(payload.get("Description") or "").strip()
-    short_phrase = str(payload.get("ShortPhrase") or "").strip()
-    nearest = payload.get("NearestPre")
-    nearby_km = nearest if isinstance(nearest, (int, float)) and nearest != 999 else None
-
-    result = {
-        "两小时内有雨": bool(rainy),
-        "摘要": official_desc or "未来两小时无降水",
-        "降水类型": pre_type,
-    }
-    if official_desc:
-        result["官方描述"] = official_desc
-    if short_phrase:
-        result["官方短语"] = short_phrase
-
-    if not rainy:
-        # 本地点无雨但附近有回波: 官方会给出"附近有降水，出门建议带伞"
-        if nearby_km is not None:
-            result["附近降雨"] = {"距离km": nearby_km}
-        return result
-
-    if now is None:
-        anchor = payload.get("Datetime")
-        try:
-            now = datetime.datetime.fromisoformat(anchor) if anchor else datetime.datetime.now()
-        except ValueError:
-            now = datetime.datetime.now()
-    verb = "降雪" if "雪" in pre_type else "降雨"
-    # 泛化的"雨"对句子无增量, 只在 雪/冻雨 等非雨类型时标注
-    type_suffix = f"（{pre_type}）" if pre_type and pre_type != "雨" else ""
-    first, last = rainy[0], rainy[-1]
-    duration = (last - first + 1) * interval
-    truncated = last == len(intensity) - 1
-    peak = max(intensity[first:last + 1])
-    result.update({
-        "降水类型": pre_type,
-        "窗口末端仍有降雨": truncated,
-        "峰值强度": peak,
-        "步长分钟": interval,
-        "强度序列": intensity,
-    })
-    if first == 0:
-        start = "当前"
-        start_clock = "已开始"
-        if truncated:
-            stop_clock = None
-            fallback = f"当前正在{verb}，{len(intensity) * interval}分钟内暂无停歇迹象"
-        else:
-            stop_clock = (now + datetime.timedelta(minutes=(last + 1) * interval)).strftime("%H:%M")
-            fallback = f"当前正在{verb}，约{duration}分钟后渐止"
-    else:
-        start = f"约{first * interval}分钟后"
-        start_clock = (now + datetime.timedelta(minutes=first * interval)).strftime("%H:%M")
-        if truncated:
-            stop_clock = None
-            fallback = f"{start}开始{verb}，之后持续有雨"
-        else:
-            stop_clock = (now + datetime.timedelta(minutes=(last + 1) * interval)).strftime("%H:%M")
-            fallback = f"{start}开始{verb}，持续约{duration}分钟"
-    result.update({
-        "摘要": official_desc or (fallback + type_suffix),
-        "开始": start,
-        "开始钟点": start_clock,
-        "持续分钟": duration,
-        "渐止钟点": stop_clock,
-    })
-    return result
-
-
-def minute_cast_sparkline(intensity):
-    """强度序列 -> Unicode 块字符强度条(按峰值归一化, 低于阈值的值显示为无降水)。"""
-    values = [v for v in intensity if isinstance(v, (int, float))]
-    values = [v if v > NOWCAST_RAIN_EPSILON else 0 for v in values]
-    peak = max(values, default=0)
-    if peak <= 0:
-        return ""
-    top = len(SPARK_BLOCKS) - 1
-    return "".join(SPARK_BLOCKS[min(round(v * top / peak), top)] for v in values)
-
-
-def fetch_city_minute_cast(city_name, api_key):
-    """城市名 -> 短临摘要结构(translate 拿坐标 + nowcast)。任何失败返回 None。"""
-    _, loc_item = api_location_key(city_name, api_key)
-    geo = (loc_item or {}).get("GeoPosition") or {}
-    lat, lon = geo.get("Latitude"), geo.get("Longitude")
-    if lat is None or lon is None:
-        return None
-    payload = fetch_minute_cast(lat, lon, api_key)
-    if payload is None:
-        return None
-    return synthesize_nowcast(payload)
-
-
 def _api_metric(node):
     """提取温度数值: 兼容实况 {Metric:{Value}} 与逐日/逐时 {Value} 两种结构。"""
     if not isinstance(node, dict):
@@ -894,7 +678,7 @@ def _air_and_pollen_today(today_fc):
     return None
 
 
-def _api_clean_payload(city_name, loc_item, current, daily, hourly, air, alerts, nowcast=None):
+def _api_clean_payload(city_name, loc_item, current, daily, hourly, air, alerts):
     """把官方 API 响应映射到与网页方案一致的清洗结构(并扩展官方独有字段)。
 
     字段核对依据 2026-10 实测响应(test/sample/api_*.json 为冻结样本):
@@ -1034,9 +818,6 @@ def _api_clean_payload(city_name, loc_item, current, daily, hourly, air, alerts,
     }
     if air_fc is not None:
         clean["今日"]["空气质量预报"] = air_fc
-    if nowcast is not None:
-        # 短临不可用(失败/非中国区域)时整个字段不出现, 与"无雨"区分
-        clean["短临降水"] = nowcast
     clean["生活指数"] = {}  # 官方指数接口需订阅(未订阅返回空), 见 /doc/api/life-index.html
     clean["五日预报"] = forecast
     clean["逐小时预报"] = hours
@@ -1045,8 +826,7 @@ def _api_clean_payload(city_name, loc_item, current, daily, hourly, air, alerts,
 
 
 def get_weather_data_api(city_name, api_key):
-    """官方 API 模式(7 个轻量 JSON)。任何失败返回 None, 由调用方回退网页方案。"""
-    nowcast_payload = None
+    """官方 API 模式(6 个轻量 JSON)。任何失败返回 None, 由调用方回退网页方案。"""
     try:
         loc_key, loc_item = api_location_key(city_name, api_key)
         if not loc_key:
@@ -1059,17 +839,12 @@ def get_weather_data_api(city_name, api_key):
             alerts = _api_get(f"/alerts/v1/{loc_key}.json", api_key)
         except Exception:
             alerts = []
-        # 短临降水: 复用定位坐标(仅 +1 次调用); 失败/非中国区域静默跳过(字段不出现)
-        geo = (loc_item or {}).get("GeoPosition") or {}
-        if geo.get("Latitude") is not None and geo.get("Longitude") is not None:
-            nowcast_payload = fetch_minute_cast(geo["Latitude"], geo["Longitude"], api_key)
     except Exception as Error:
         _note(f" [!] 官方 API 调用失败, 回退网页方案: {Error}")
         return None
-    nowcast = synthesize_nowcast(nowcast_payload) if nowcast_payload is not None else None
     return {
         "source": "openapi",
-        "clean": _api_clean_payload(city_name, loc_item, current, daily, hourly, air, alerts, nowcast),
+        "clean": _api_clean_payload(city_name, loc_item, current, daily, hourly, air, alerts),
         "raw": {
             "location": loc_item,
             "currentconditions": current,
@@ -1077,7 +852,6 @@ def get_weather_data_api(city_name, api_key):
             "hourly_forecast": hourly,
             "airquality": air,
             "alerts": alerts,
-            "minutecast": nowcast_payload,
         },
     }
 
@@ -1223,12 +997,6 @@ def main_weather_process(output=0, city_name="", city_code="", color_mode="ansi"
 
         try:
             weather_report = get_weather(code)
-            # 短临降水(可选, 官方API): 有 key 时叠加(+translate/nowcast 2 次调用);
-            # 失败/非中国区域返回 None, 雨具建议回退 dataZS 静态指数
-            api_key = _load_api_key()
-            nowcast_city = city_name or address or weather_report.snapshot.city_cn
-            if api_key and nowcast_city:
-                weather_report.minute_cast = fetch_city_minute_cast(nowcast_city, api_key)
             if output == 0:
                 report_text = weather_report.as_text(color_mode=color_mode)
                 if color_mode == "rich":
