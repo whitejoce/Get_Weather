@@ -4,6 +4,7 @@
 
 import datetime
 import json
+import math
 import re
 import sys
 import time
@@ -27,6 +28,8 @@ TODO:
 
 
 DEFAULT_TIMEOUT = 10
+CHINA_TIME = datetime.timezone(datetime.timedelta(hours=8))
+WEATHER_INCLUDES = {"hourly": "逐小时预报", "observations": "逐小时实况"}
 
 
 def parse_first_number(text):
@@ -216,24 +219,33 @@ def fetch_text(url: str, headers: Optional[Dict[str, str]] = None, *, timeout: i
     return response.text
 
 
-def extract_json_block(text: str, var_name: str) -> Optional[dict]:
-    assign_pattern = re.compile(rf"{re.escape(var_name)}\s*=\s*", re.MULTILINE)
+def read_json_assignment(text, var_name, expected_type):
+    assign_pattern = re.compile(rf"(?<![\w$.]){re.escape(var_name)}\s*=\s*(?!=)")
     match = assign_pattern.search(text)
     if not match:
-        return None
-    start = text.find("{", match.end())
-    if start == -1:
-        return None
-    depth = 0
-    for index in range(start, len(text)):
-        char = text[index]
-        if char == '{':
-            depth += 1
-        elif char == '}':
-            depth -= 1
-            if depth == 0:
-                return json.loads(text[start:index + 1])
-    return None
+        return None, "missing"
+    try:
+        value, _ = json.JSONDecoder().raw_decode(text, match.end())
+    except ValueError:
+        return None, "invalid"
+    if not isinstance(value, expected_type):
+        return None, "invalid"
+    return value, "ok"
+
+
+def extract_json_block(text: str, var_name: str) -> Optional[dict]:
+    return read_json_assignment(text, var_name, dict)[0]
+
+
+def read_object_member(value, key, expected_type, status):
+    if status != "ok":
+        return None, status
+    member = value.get(key)
+    if not isinstance(member, expected_type):
+        return None, "invalid"
+    if expected_type is list and not all(isinstance(row, dict) for row in member):
+        return None, "invalid"
+    return member, "ok"
 
 
 def get_CityName(city_code="",city_name=""):
@@ -369,15 +381,25 @@ def weather_text_from_code(code):
     return WEATHER_TEXT_BY_CODE.get(str(code).strip().lstrip("dn"), "")
 
 
-def day_night_weather(index_html):
+def read_daily_forecast(index_html):
+    data, status = read_json_assignment(index_html, "fc", dict)
+    rows, status = read_object_member(data, "f", list, status)
+    return rows or [], status
+
+
+def day_night_weather(index_html, fc_days=None):
     """今日白天/夜晚天气文本。优先 cityDZ.weather(白天转夜晚), 回退 fc[0].fa/fb 编码。"""
-    citydz = (extract_json_block(index_html, "cityDZ") or {}).get("weatherinfo", {})
-    parts = [p for p in str(citydz.get("weather", "")).split("转") if p]
+    citydz, status = read_json_assignment(index_html, "cityDZ", dict)
+    info, _ = read_object_member(citydz, "weatherinfo", dict, status)
+    weather = (info or {}).get("weather")
+    parts = [part for part in weather.split("转") if part] if isinstance(weather, str) else []
     if len(parts) >= 2:
         return parts[0], parts[-1]
     if len(parts) == 1:
         return parts[0], parts[0]
-    fc0 = ((extract_json_block(index_html, "fc") or {}).get("f") or [{}])[0]
+    if fc_days is None:
+        fc_days, _ = read_daily_forecast(index_html)
+    fc0 = (fc_days or [{}])[0]
     day = weather_text_from_code(fc0.get("fa", ""))
     night = weather_text_from_code(fc0.get("fb", ""))
     return day, night
@@ -429,24 +451,9 @@ def wind_phrase(ws_text):
 
 def extract_fc40(text):
     """从 calendar_new 响应中提取 fc40 数组(35 天, 近 5 天为实测)。"""
-    m = re.search(r"var\s+fc40\s*=\s*", text)
-    if not m:
-        return None
-    start = text.find("[", m.end())
-    if start == -1:
-        return None
-    depth = 0
-    for i in range(start, len(text)):
-        char = text[i]
-        if char == "[":
-            depth += 1
-        elif char == "]":
-            depth -= 1
-            if depth == 0:
-                try:
-                    return json.loads(text[start:i + 1])
-                except ValueError:
-                    return None
+    rows, _ = read_json_assignment(text, "fc40", list)
+    if rows is not None and all(isinstance(row, dict) for row in rows):
+        return rows
     return None
 
 
@@ -492,9 +499,11 @@ def build_temp_compare(today_max, yesterday_max):
     return f"比昨天凉爽{degree}"
 
 
-def build_summary(data_sk, index_html, yesterday_obs):
+def build_summary(data_sk, index_html, yesterday_obs, fc_days=None):
     """本地合成一句话天气摘要(句式对齐和风摘要, 规律见 test/README.md)。"""
-    day_w, night_w = day_night_weather(index_html)
+    if fc_days is None:
+        fc_days, _ = read_daily_forecast(index_html)
+    day_w, night_w = day_night_weather(index_html, fc_days)
 
     def you(text):
         # 采样规律: 降水/雾霾等加"有"前缀, 晴/多云/阴不加
@@ -507,7 +516,7 @@ def build_summary(data_sk, index_html, yesterday_obs):
     else:
         weather_seg = ""
 
-    fc0 = ((extract_json_block(index_html, "fc") or {}).get("f") or [{}])[0]
+    fc0 = (fc_days or [{}])[0]
     compare = ""
     if yesterday_obs:
         compare = build_temp_compare(fc0.get("fc", ""), yesterday_obs.get("maxobs", ""))
@@ -524,7 +533,7 @@ def build_summary(data_sk, index_html, yesterday_obs):
 
 def build_clean_data(index_html, data_sk, data_zs, alarm_dz, fc_days, yesterday_obs, summary):
     """把原始接口变量清洗为面向 AI 的结构化数据(中文键)。"""
-    day_w, night_w = day_night_weather(index_html)
+    day_w, night_w = day_night_weather(index_html, fc_days)
     zs = (data_zs or {}).get("zs", {})
     life = {}
     for key in zs:
@@ -856,7 +865,119 @@ def get_weather_data_api(city_name, api_key):
     }
 
 
-def get_weather_data(city_code: str, today: str = None) -> dict:
+def weather_number(value, minimum, maximum):
+    if isinstance(value, bool):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return number if math.isfinite(number) and minimum <= number <= maximum else None
+
+
+def china_timestamp(value, fmt, digits):
+    if not isinstance(value, str) or not re.fullmatch(rf"[0-9]{{{digits}}}", value):
+        return None
+    try:
+        return datetime.datetime.strptime(value, fmt).replace(tzinfo=CHINA_TIME)
+    except ValueError:
+        return None
+
+
+def forecast_rows(rows):
+    wind_directions = ("无持续风向", "东北风", "东风", "东南风", "南风", "西南风", "西风", "西北风", "北风", "旋转风")
+    wind_levels = ("<3级", "3-4级", "4-5级", "5-6级", "6-7级", "7-8级", "8-9级", "9-10级", "10-11级", "11-12级")
+    for row in rows:
+        stamp = china_timestamp(row.get("jf"), "%Y%m%d%H", 10)
+        if stamp is None:
+            continue
+        direction = weather_number(row.get("jd"), 0, len(wind_directions) - 1)
+        level = weather_number(row.get("jc"), 0, len(wind_levels) - 1)
+        yield stamp, {
+            "天气码": row.get("ja") if isinstance(row.get("ja"), str) and row["ja"] else None,
+            "天气": weather_text_from_code(row.get("ja")) or None,
+            "气温(℃)": weather_number(row.get("jb"), -100, 70),
+            "湿度(%)": weather_number(row.get("je"), 0, 100),
+            "风向": wind_directions[int(direction)] if direction is not None and direction.is_integer() else None,
+            "风力": wind_levels[int(level)] if level is not None and level.is_integer() else None,
+        }
+
+
+def observation_rows(rows, anchor):
+    previous = anchor
+    for row in rows:
+        hour = row.get("od21")
+        if not isinstance(hour, str) or not re.fullmatch(r"[0-9]{1,2}", hour) or int(hour) > 23:
+            continue
+        stamp = previous.replace(hour=int(hour), minute=0)
+        if stamp > previous:
+            stamp -= datetime.timedelta(days=1)
+        previous = stamp
+        yield stamp, {
+            "气温(℃)": weather_number(row.get("od22"), -100, 70),
+            "风向角度(°)": weather_number(row.get("od23"), 0, 360),
+            "风向": row.get("od24") if isinstance(row.get("od24"), str) and row["od24"] else None,
+            "风力(级)": weather_number(row.get("od25"), 0, 17),
+            "降水量(mm)": weather_number(row.get("od26"), 0, 999),
+            "湿度(%)": weather_number(row.get("od27"), 0, 100),
+            "AQI": weather_number(row.get("od28"), 0, 500),
+        }
+
+
+def weather_series(status, rows=(), *, start, end, forecast):
+    records = {}
+    has_timestamp = False
+    for stamp, values in rows:
+        has_timestamp = True
+        in_window = start <= stamp < end if forecast else start < stamp <= end
+        if in_window:
+            records.setdefault(stamp, {"时间": stamp.isoformat(), **values})
+    if status == "ok" and not records:
+        status = "out_of_window" if has_timestamp else "empty"
+    return {"状态": status, "记录": [records[stamp] for stamp in sorted(records)]}
+
+
+def fetch_weather_includes(city_code, includes, *, now=None):
+    now = datetime.datetime.now(CHINA_TIME) if now is None else now.astimezone(CHINA_TIME)
+    day = datetime.timedelta(hours=24)
+    try:
+        page = fetch_text(f"https://www.weather.com.cn/weather1dn/{city_code}.shtml")
+    except httpx.HTTPError:
+        return {WEATHER_INCLUDES[name]: {"状态": "unavailable", "记录": []} for name in includes}
+
+    result = {}
+    if "hourly" in includes:
+        groups, status = read_json_assignment(page, "hour3data", list)
+        rows = []
+        if status == "ok":
+            if all(isinstance(group, list) and all(isinstance(row, dict) for row in group) for group in groups):
+                rows = [row for group in groups for row in group]
+            else:
+                status = "invalid"
+        parsed = list(forecast_rows(rows))
+        if rows and not parsed:
+            status = "invalid"
+        result[WEATHER_INCLUDES["hourly"]] = weather_series(
+            status, parsed, start=now, end=now + day, forecast=True
+        )
+    if "observations" in includes:
+        data, status = read_json_assignment(page, "observe24h_data", dict)
+        observations, status = read_object_member(data, "od", dict, status)
+        rows, status = read_object_member(observations, "od2", list, status)
+        parsed = []
+        if status == "ok":
+            anchor = china_timestamp(observations.get("od0"), "%Y%m%d%H%M", 12)
+            if anchor is not None:
+                parsed = list(observation_rows(rows, anchor))
+            if anchor is None or (rows and not parsed):
+                status = "invalid"
+        result[WEATHER_INCLUDES["observations"]] = weather_series(
+            status, parsed, start=now - day, end=now, forecast=False
+        )
+    return result
+
+
+def get_weather_data(city_code: str, today: str = None, *, includes=()) -> dict:
     """获取全部天气数据: 原始接口变量 + 清洗后结构, 供文本渲染与 --json/--raw 输出。
 
     today 可指定 YYYYMMDD 用于测试(决定"昨日"取哪天的实测)。
@@ -869,15 +990,27 @@ def get_weather_data(city_code: str, today: str = None) -> dict:
         f"http://d1.weather.com.cn/weather_index/{city_code}.html?_={timestamp}",
         base_headers,
     )
-    data_sk = extract_json_block(index_html, "dataSK") or {}
-    data_zs = extract_json_block(index_html, "dataZS") or {}
-    alarm_dz = extract_json_block(index_html, "alarmDZ") or {}
-    fc_days = (extract_json_block(index_html, "fc") or {}).get("f") or []
+    data_sk, current_status = read_json_assignment(index_html, "dataSK", dict)
+    if (current_status != "ok" or str(data_sk.get("city")) != str(city_code)
+            or weather_number(data_sk.get("temp"), -100, 70) is None
+            or not isinstance(data_sk.get("weather"), str) or not data_sk["weather"].strip()):
+        raise ValueError("天气数据源未返回对应城市的有效实况")
+    data_zs, life_status = read_json_assignment(index_html, "dataZS", dict)
+    _, life_status = read_object_member(data_zs, "zs", dict, life_status)
+    alarm_dz, alarm_status = read_json_assignment(index_html, "alarmDZ", dict)
+    _, alarm_status = read_object_member(alarm_dz, "w", list, alarm_status)
+    fc_days, forecast_status = read_daily_forecast(index_html)
+    data_zs = data_zs if life_status == "ok" else {}
+    alarm_dz = alarm_dz if alarm_status == "ok" else {}
 
     fc40 = fetch_calendar_fc40(city_code)
     yesterday_obs = find_yesterday_obs(fc40, today=today)
-    summary = build_summary(data_sk, index_html, yesterday_obs)
+    summary = build_summary(data_sk, index_html, yesterday_obs, fc_days)
 
+    clean = build_clean_data(index_html, data_sk, data_zs, alarm_dz, fc_days, yesterday_obs, summary)
+    if includes:
+        clean["数据状态"] = {"生活指数": life_status, "预警": alarm_status, "五日预报": forecast_status}
+        clean.update(fetch_weather_includes(city_code, includes))
     return {
         "raw": {
             "dataSK": data_sk,
@@ -887,7 +1020,7 @@ def get_weather_data(city_code: str, today: str = None) -> dict:
             "fc40": fc40,
             "yesterday_obs": yesterday_obs,
         },
-        "clean": build_clean_data(index_html, data_sk, data_zs, alarm_dz, fc_days, yesterday_obs, summary),
+        "clean": clean,
     }
 
 
@@ -947,7 +1080,7 @@ def build_alarm_messages(alarm_data: Optional[dict]) -> List[str]:
             )
     return messages
 
-def main_weather_process(output=0, city_name="", city_code="", color_mode="ansi", as_json=False, as_raw=False):
+def main_weather_process(output=0, city_name="", city_code="", color_mode="ansi", as_json=False, as_raw=False, *, includes=()):
     address = ""
     try:
         if city_name:
@@ -979,6 +1112,10 @@ def main_weather_process(output=0, city_name="", city_code="", color_mode="ansi"
                 _note(" [+] 自动定位位置："+address)
 
         if as_json or as_raw:
+            if includes:
+                data = get_weather_data(code, includes=includes)
+                print(json.dumps(data["clean"], ensure_ascii=False, indent=2))
+                return
             # stdout 只输出 JSON(供 AI 直接解析); 进度信息已走 stderr
             # 优先官方 API(需 key); 失败或无 key 回退网页方案
             api_key = _load_api_key()
@@ -1085,7 +1222,7 @@ def debug_mode(city):
         json.dump(results, f, ensure_ascii=False, indent=4)
     print("Debug results saved to debug_results.json")
 
-if __name__ == '__main__':
+def main():
     parser = argparse.ArgumentParser(description="Weather Script with Debug Mode")
     parser.add_argument("--debug", action="store_true", help="启用 Debug 模式，仅检查状态码")
     parser.add_argument("--city-code", type=str, default=None, help="城市代码 (例: 101010100)；提供时跳过定位直接查询，与 --city-name 同时给出时后者优先")
@@ -1094,7 +1231,15 @@ if __name__ == '__main__':
     parser.add_argument("--color-mode", type=str, choices=["none", "ansi", "rich"], default="ansi", help="文本输出配色: none/ansi/rich")
     parser.add_argument("--json", action="store_true", help="输出清洗后的结构化 JSON(供 AI 解读, stdout 纯 JSON)")
     parser.add_argument("--raw", action="store_true", help="输出原始接口 JSON(dataSK/dataZS/alarmDZ/fc/fc40)")
+    parser.add_argument("--include", help="网页数据扩展，逗号分隔，可选 hourly,observations（仅 --json）")
     args = parser.parse_args()
+    includes = ()
+    if args.include is not None:
+        if not args.json or args.raw or args.debug:
+            parser.error("--include 仅能与 --json 一起使用")
+        includes = tuple(dict.fromkeys(name.strip() for name in args.include.split(",")))
+        if any(name not in WEATHER_INCLUDES for name in includes):
+            parser.error("--include 仅支持 hourly,observations")
 
     if args.debug:
         debug_mode(args.city_code or "101280601")
@@ -1102,4 +1247,8 @@ if __name__ == '__main__':
         output = args.output
         city_name = args.city_name
         city_code = args.city_code
-        main_weather_process(output, city_name, city_code, args.color_mode, args.json, args.raw)
+        main_weather_process(output, city_name, city_code, args.color_mode, args.json, args.raw, includes=includes)
+
+
+if __name__ == '__main__':
+    main()

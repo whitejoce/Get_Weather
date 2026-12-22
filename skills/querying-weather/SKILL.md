@@ -12,6 +12,7 @@ description: 查询指定城市或当前位置的实时天气信息。当用户�
 1. **确定目标城市**：用户指定城市则传 `--city-name <城市名>`；未指定则不传（自动 IP 定位）。
 2. **调用脚本**（在 `scripts/` 目录下执行）：
    - `python GetWeather.py --city-name <城市名> --json` —— **推荐**。输出清洗后的结构化 JSON（中文键）。
+   - `python GetWeather.py --city-name <城市名> --json --include hourly,observations` —— 使用免 Key 网页数据源，附加未来 24 小时预报和过去 24 小时整点实况。检查两个扩展块的 `状态` 和 `记录` 后再引用。
    - `python GetWeather.py --city-name <城市名> --raw` —— 输出原始接口 JSON（`dataSK/dataZS/alarmDZ/fc/fc40`），需要完整细节（如 40 天日历、全部预警字段）时用。
    - `python GetWeather.py --city-name <城市名>` —— 人类可读文本（无 AI 时直接展示）。
 3. **AI 解读**：基于 JSON 数据自行总结（组织方式与语气自由，保持你自己的风格；叙事技巧见「响应风格」的最佳实践），建议覆盖：
