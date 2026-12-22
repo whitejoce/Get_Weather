@@ -78,7 +78,7 @@ python -m pytest test/
 
 | 文件 | 内容 |
 |------|------|
-| `wgeo_ip.txt` | 接口 1 响应（定位到 北京海淀） |
+| `wgeo_ip.txt` | 合成的接口 1 样本（示例区县为北京海淀，IP 使用 RFC 5737 文档保留地址） |
 | `toy1_search_jiaxing.txt` | 接口 2 响应（搜索"嘉兴"，含模糊命中需过滤） |
 | `city.js` | 接口 2' 原始响应（约 345KB，仅回退时使用） |
 | `city.json` | 接口 2' 去前缀 JSON（历史副本，386KB） |
@@ -98,6 +98,7 @@ python -m pytest test/
 ```bash
 python test/fetch_fixtures.py             # 抓取全部样本
 python test/fetch_fixtures.py city.js     # 只抓取指定样本
+python test/fetch_fixtures.py wgeo_ip.txt --no-api  # 本地重建合成定位样本
 ```
 
 > 请勿高频抓取，遵守数据源网站使用规则。

@@ -21,10 +21,7 @@ python GetWeather.py --city-code 101020100 --json --include hourly,observations
 ```
 
 - 数据源：中国天气网（定位 wgeo / 城市搜索 toy1 / 实况预报 d1），每次查询 2~3 个轻量请求（~20KB）
-- 一句话摘要由本地合成（句式对齐和风天气，规律见 [test/README.md](./test/README.md)），无第三方页面依赖
-- `--json --include hourly,observations` 强制使用免 Key 网页数据源，额外读取一次新版天气页，返回未来 24 小时预报与过去 24 小时整点实况。也可单独指定 `hourly` 或 `observations`。
-- 扩展块包含 `状态` 和 `记录`。状态为 `ok`（有窗口内记录）、`empty`（空数组）、`out_of_window`（记录均在窗口外）、`missing`（变量缺失）、`invalid`（解析或结构校验失败）或 `unavailable`（页面请求失败）。时间使用带 `+08:00` 的 ISO 8601 格式，缺测字段为 `null`，保留上游时间步长，不补点。
-- 扩展输出的 `数据状态` 区分预警、生活指数和五日预报结构是否有效。例如，`预警: []` 且状态为 `ok` 表示上游明确返回无预警。
+- 一句话摘要由本地合成（句式对齐和风天气，规律见 [test/README.md](./test/README.md)）。
 
 ## 运行效果
 
@@ -57,6 +54,10 @@ python test/fetch_fixtures.py    # 刷新本地样本(需 .env 中的 API_KEY �
 - [test/README.md](./test/README.md) — 上游接口链接梳理 / 样本说明 / 摘要句式分析（活文档）
 - [docs/API.md](./docs/API.md) — 天气网接口字段说明
 - [skills/querying-weather/SKILL.md](./skills/querying-weather/SKILL.md) — Skill 用法与 AI 解读要点
+
+> - `--json --include hourly,observations` 强制使用免 Key 网页数据源，额外读取次> 新版天气页，返回未来 24 小时预报与过去 24 小时整点实况。也可单独指定 `hourly` 或 > `observations`。
+> - 扩展块包含 `状态` 和 `记录`。状态为 `ok`（有窗口内记录）、`empty`（空数组）、> `out_of_window`（记录均在窗口外）、`missing`（变量缺失）、`invalid`（解析或结构> 校验失败）或 `unavailable`（页面请求失败）。时间使用带 `+08:00` 的 ISO 8601 格> 式，?>缺测字段为 `null`，保留上游时间步长，不补点。
+> - 扩展输出的 `数据状态` 区分预警、生活指数和五日预报结构是否有效。例如，`预警: []> ` 且状态为 `ok` 表示上游明确返回无预警。
 
 ## 数据来源与声明
 

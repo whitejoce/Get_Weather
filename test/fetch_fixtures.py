@@ -1,5 +1,4 @@
 #!/usr/bin/env python
-# -*- coding: utf-8 -*-
 """重新抓取 test/sample/ 下的本地请求样本（fixtures）。
 
 用法:
@@ -21,7 +20,7 @@ HERE = Path(__file__).resolve().parent
 SAMPLES = HERE / "sample"
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:66.0) Gecko/20100101 Firefox/66.0"
-GEO_COOKIE = r"f_city=%E6%9D%AD%E5%B7%9E%7C621005320%7C"
+WGEO_SAMPLE = 'var ip="203.0.113.1";var id="101010200";var addr="北京,北京,海淀";\n'
 WEATHER_REFERER = "http://www.weather.com.cn"
 JIAXING = "101210301"  # 样本城市: 嘉兴
 
@@ -41,9 +40,7 @@ def sample_urls():
     ym = time.strftime("%Y%m", now)  # calendar_new 按月存放
     return [
         # (文件名, URL, headers)
-        ("wgeo_ip.txt",
-         f"http://wgeo.weather.com.cn/ip/?_={ts}",
-         create_headers(GEO_COOKIE, WEATHER_REFERER)),
+        ("wgeo_ip.txt", None, None),
         ("toy1_search_jiaxing.txt",
          "http://toy1.weather.com.cn/search?cityname=%E5%98%89%E5%85%B4",  # cityname=嘉兴
          create_headers("", WEATHER_REFERER)),
@@ -78,7 +75,7 @@ def main(argv):
         if wanted and name not in wanted:
             continue
         try:
-            text = fetch_one(url, headers)
+            text = WGEO_SAMPLE if name == "wgeo_ip.txt" else fetch_one(url, headers)
             path = SAMPLES / name
             path.write_text(text, encoding="utf-8")
             print(f"[+] 已保存 {name} ({len(text)} 字符)")

@@ -1,8 +1,8 @@
 """skill 脚本 --json/--raw 数据模式离线测试(今日 AI 解读的数据契约)。"""
 
 import importlib.util
-from datetime import datetime
 import json
+from datetime import datetime
 from pathlib import Path
 
 import pytest

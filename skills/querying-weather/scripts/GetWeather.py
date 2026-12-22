@@ -1,21 +1,19 @@
 #!/usr/bin/python
-# _*_coding: utf-8 _*_
 # Coder:Whitejoce
 
+import argparse
 import datetime
 import json
 import math
+import os
 import re
 import sys
 import time
 from dataclasses import dataclass
-from typing import Dict, List, Optional
-
-import argparse
+from pathlib import Path
 
 import httpx
-import os
-from pathlib import Path
+
 '''
 TODO:
 1. 输出使用Rich库美化
@@ -148,7 +146,7 @@ class WeatherReport:
     snapshot: WeatherSnapshot
     air_quality: AirQuality
     umbrella: str
-    alarms: List[str]
+    alarms: list[str]
 
     def as_text(self, color_mode: str = "none") -> str:
         return render_report_text(self, color_mode)
@@ -211,7 +209,7 @@ def _note(message):
     print(message, file=sys.stderr)
 
 
-def fetch_text(url: str, headers: Optional[Dict[str, str]] = None, *, timeout: int = DEFAULT_TIMEOUT) -> str:
+def fetch_text(url: str, headers: dict[str, str] | None = None, *, timeout: int = DEFAULT_TIMEOUT) -> str:
     response = http_get(url, headers=headers or create_headers(), timeout=timeout)
     response.raise_for_status()
     # 上游接口均为 UTF-8; httpx 无 charset 时默认按 UTF-8 解码(errors=replace),
@@ -233,7 +231,7 @@ def read_json_assignment(text, var_name, expected_type):
     return value, "ok"
 
 
-def extract_json_block(text: str, var_name: str) -> Optional[dict]:
+def extract_json_block(text: str, var_name: str) -> dict | None:
     return read_json_assignment(text, var_name, dict)[0]
 
 
@@ -255,11 +253,11 @@ def get_CityName(city_code="",city_name=""):
     try:
         # Magic Cookie: f_city=%E6%9D%AD%E5%B7%9E%7C621005320%7C
         res = http_get(url, headers=create_headers(r'f_city=%E6%9D%AD%E5%B7%9E%7C621005320%7C', 'http://www.weather.com.cn'), timeout=DEFAULT_TIMEOUT)
-    except:
+    except Exception:
         _note(" [!]正在进行网络自检并重试")
         try:
             res = http_get(url, headers=create_headers(r'f_city=%E6%9D%AD%E5%B7%9E%7C621005320%7C', 'http://www.weather.com.cn'), timeout=DEFAULT_TIMEOUT)
-        except:
+        except Exception:
             _note(" [!]无法从相关网站获得请求(请求总时长：25s)，退出脚本")
             sys.exit(1)
 
@@ -323,7 +321,7 @@ def _city_code_from_list(city, raw_content):
         if not city_data:
             raise ValueError(f"未找到城市: {city}")
         return city_data['AREAID']
-    except Exception as Error:
+    except Exception:
         _note(' [!] 错误，未能找到该地区信息')
         _note(" [#] 退出脚本")
         sys.exit()
@@ -346,7 +344,7 @@ def get_city_code(city, raw_content=None):
         raw_content = http_get(
             "https://j.i8tq.com/weather2020/search/city.js", timeout=15
         ).text
-    except Exception as Error:
+    except Exception:
         _note(' [!] 错误，未能找到该地区信息')
         _note(" [#] 退出脚本")
         sys.exit()
@@ -357,9 +355,7 @@ def CheckInput(InputString):
     if any(char.isdigit() for char in InputString) or InputString.isspace():
         return True
     match = re.search('[a-zA-Z]+$', InputString)
-    if match:
-        return True
-    return False
+    return bool(match)
 
 # ---------------- 摘要本地合成 ----------------
 # 句式规律详见 test/README.md「和风摘要句式」。
@@ -1060,7 +1056,7 @@ def get_weather(city_code: str) -> WeatherReport:
         alarms=alarms,
     )
 
-def build_alarm_messages(alarm_data: Optional[dict]) -> List[str]:
+def build_alarm_messages(alarm_data: dict | None) -> list[str]:
     if not alarm_data:
         return []
 

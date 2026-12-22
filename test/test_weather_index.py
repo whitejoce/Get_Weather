@@ -86,6 +86,20 @@ def test_wgeo_ip_response_shape():
     assert city_id[0].isdigit()
 
 
+def test_wgeo_fixture_refresh_is_offline(monkeypatch, tmp_path):
+    import fetch_fixtures
+
+    def unexpected_request(*args, **kwargs):
+        raise AssertionError("合成定位样本不得发起网络请求")
+
+    monkeypatch.setattr(fetch_fixtures, "SAMPLES", tmp_path)
+    monkeypatch.setattr(fetch_fixtures.httpx, "get", unexpected_request)
+
+    assert fetch_fixtures.main(["fetch_fixtures.py", "wgeo_ip.txt", "--no-api"]) == 0
+    refreshed = (tmp_path / "wgeo_ip.txt").read_text(encoding="utf-8")
+    assert refreshed.strip() == load("wgeo_ip.txt").strip()
+
+
 # ---------- get_weather 离线全流程 ----------
 
 
